@@ -216,7 +216,14 @@ for folder_excluded in [excluded_dirs - {"bitlocalTests"}]:
 import json
 
 xcstrings_path = root / "Shared" / "Helpers" / "Localizable.xcstrings"
-required_locales = ("de", "es", "es-419", "fr", "fr-CA", "it", "nl", "th")
+required_locales = ("cs", "de", "es", "es-419", "fr", "fr-CA", "it", "ja", "ko", "nl", "pt-BR", "pt-PT", "th")
+required_plural_forms = {
+    "cs": ("one", "few", "other"),
+    "ja": ("other",),
+    "ko": ("other",),
+    "th": ("other",),
+}
+default_plural_forms = ("one", "other")
 specifier_re = re.compile(r"%(?:(?:\d+)\$)?(?:[0-9.]*)(?:lld|ld|d|@|f|u)")
 
 def normalized_specifiers(text: str) -> list[str]:
@@ -248,13 +255,23 @@ for key, entry in catalog.get("strings", {}).items():
     if not key or entry.get("shouldTranslate") is False:
         continue
     localizations = entry.get("localizations", {})
-    en_values = extract_translated_values(localizations.get("en", {}))
+    en_loc = localizations.get("en", {})
+    en_is_plural = "plural" in en_loc.get("variations", {})
+    en_values = extract_translated_values(en_loc)
     expected_specs = normalized_specifiers(en_values[0]) if en_values else normalized_specifiers(key)
     for locale in required_locales:
         loc_entry = localizations.get(locale)
         if not loc_entry:
             errors.append(f"[xcstrings-missing-locale] Key {key!r} is missing translation for locale '{locale}'.")
             continue
+        if en_is_plural:
+            plural_dict = loc_entry.get("variations", {}).get("plural", {})
+            for form in required_plural_forms.get(locale, default_plural_forms):
+                su = plural_dict.get(form, {}).get("stringUnit", {})
+                if su.get("state") != "translated" or not su.get("value"):
+                    errors.append(
+                        f"[xcstrings-missing-plural-form] Key {key!r} locale '{locale}' is missing plural form '{form}'."
+                    )
         values = extract_translated_values(loc_entry)
         if not values:
             errors.append(f"[xcstrings-untranslated] Key {key!r} has no translated value for locale '{locale}'.")
