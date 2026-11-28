@@ -751,12 +751,17 @@
 			knownRegions = (
 				en,
 				Base,
+				cs,
 				es,
 				"es-419",
 				nl,
 				fr,
 				de,
 				it,
+				ja,
+				ko,
+				"pt-BR",
+				"pt-PT",
 				th,
 				"fr-CA",
 			);
