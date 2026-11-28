@@ -13,6 +13,10 @@ private actor BTCMapRefreshCoordinator {
         return true
     }
 
+    func pendingCount() -> Int {
+        pendingCompletions.count
+    }
+
     func finish() -> [@Sendable ([Element]?) -> Void] {
         let callbacks = pendingCompletions
         pendingCompletions.removeAll()
@@ -33,6 +37,10 @@ final class BTCMapRepository: BTCMapRepositoryProtocol, @unchecked Sendable {
     private let lastAppVersionKey = "btcmap_last_app_version"
     private let cacheIOQueue = DispatchQueue(label: "app.bitlocal.btcmap-cache-io", qos: .utility)
     private let refreshCoordinator = BTCMapRefreshCoordinator()
+    /// Last decoded or saved v4 catalog. Only touched on `cacheIOQueue`. Lets every window
+    /// (and `hasCachedData()` checks) share one in-memory copy instead of re-decoding ~30k
+    /// merchants from disk per call.
+    private var memoizedV4Elements: [Element]?
 
     init(
         v4Client: BTCMapV4ClientProtocol = BTCMapV4Client(),
@@ -58,6 +66,7 @@ final class BTCMapRepository: BTCMapRepositoryProtocol, @unchecked Sendable {
             Debug.logCache("Recording app version \(currentVersion); clearing any pre-tracking v4 merchant cache")
         }
         cacheIOQueue.sync {
+            memoizedV4Elements = nil
             try? FileManager.default.removeItem(at: v4ElementsFileURL)
             try? FileManager.default.removeItem(at: v4SyncStateFileURL)
             try? FileManager.default.removeItem(at: cacheDirectory.appending(path: "elements.json"))
@@ -94,6 +103,12 @@ final class BTCMapRepository: BTCMapRepositoryProtocol, @unchecked Sendable {
             return anchor
         }
         return Self.rfc1123ToISO8601(state.snapshotLastModifiedRFC1123)
+    }
+
+    /// Number of callers currently waiting on the in-flight refresh (tests use this to
+    /// release a held fetch only after every caller has joined, instead of sleeping).
+    func pendingRefreshCallbackCount() async -> Int {
+        await refreshCoordinator.pendingCount()
     }
 
     func refreshElements(completion: @escaping @Sendable ([Element]?) -> Void) {
@@ -339,6 +354,9 @@ final class BTCMapRepository: BTCMapRepositoryProtocol, @unchecked Sendable {
     }
 
     private func loadV4ElementsUnlocked() -> [Element]? {
+        if let memoizedV4Elements {
+            return memoizedV4Elements.isEmpty ? nil : memoizedV4Elements
+        }
         do {
             let start = CFAbsoluteTimeGetCurrent()
             let data = try Data(contentsOf: v4ElementsFileURL)
@@ -350,6 +368,7 @@ final class BTCMapRepository: BTCMapRepositoryProtocol, @unchecked Sendable {
                 "sync",
                 "loadV4Elements count=\(elements.count) bytes=\(data.count) readMS=\(String(format: "%.1f", readMS)) decodeMS=\(String(format: "%.1f", decodeMS))"
             )
+            memoizedV4Elements = elements
             return elements.isEmpty ? nil : elements
         } catch {
             return nil
@@ -358,6 +377,7 @@ final class BTCMapRepository: BTCMapRepositoryProtocol, @unchecked Sendable {
 
     private func saveV4Elements(_ elements: [Element], reason: String = "unspecified") {
         cacheIOQueue.async {
+            self.memoizedV4Elements = elements
             do {
                 let start = CFAbsoluteTimeGetCurrent()
                 let data = try JSONEncoder().encode(elements)
@@ -380,6 +400,9 @@ final class BTCMapRepository: BTCMapRepositoryProtocol, @unchecked Sendable {
 
     private func hasV4CachedData() -> Bool {
         cacheIOQueue.sync {
+            if let memoizedV4Elements {
+                return !memoizedV4Elements.isEmpty
+            }
             guard FileManager.default.fileExists(atPath: v4ElementsFileURL.path) else { return false }
             return (loadV4ElementsUnlocked()?.isEmpty == false)
         }

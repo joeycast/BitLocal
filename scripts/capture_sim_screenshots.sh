@@ -71,7 +71,18 @@ for runtime, items in data.get("devices", {}).items():
     for item in items:
         if item.get("isAvailable"):
             devices.append((runtime, item))
-devices.sort(key=lambda pair: pair[0], reverse=True)
+def runtime_version(runtime):
+    # e.g. com.apple.CoreSimulator.SimRuntime.iOS-26-10 -> (26, 10); compare numerically so
+    # iOS 26.10 sorts after 26.2.
+    tail = runtime.rsplit("iOS-", 1)[-1]
+    parts = []
+    for piece in tail.split("-"):
+        try:
+            parts.append(int(piece))
+        except ValueError:
+            parts.append(0)
+    return tuple(parts)
+devices.sort(key=lambda pair: runtime_version(pair[0]), reverse=True)
 for _, item in devices:
     if item.get("name") == preferred:
         print(item["udid"])
@@ -128,6 +139,11 @@ xcrun simctl location "$UDID" set 30.2672,-97.7431
 xcrun simctl uninstall "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
 xcrun simctl install "$UDID" "$APP_PATH"
 
+# Pre-grant location so the map shots aren't covered by the system permission alert
+# (onboarding is skipped via launch arguments, so nothing else would answer it).
+xcrun simctl privacy "$UDID" grant location "$BUNDLE_ID" >/dev/null 2>&1 || \
+  xcrun simctl privacy "$UDID" grant location-always "$BUNDLE_ID" >/dev/null 2>&1 || true
+
 capture() {
   local name="$1"
   local appearance="$2"
@@ -150,6 +166,29 @@ capture() {
 
 capture "01-onboarding-light" light "$WAIT_ONBOARDING_SECONDS"
 capture "02-onboarding-dark" dark "$WAIT_ONBOARDING_SECONDS"
+# Warm the merchant cache once so the map shots show pins instead of "Updating merchants…"
+# on a cold install (the CDN snapshot can take longer than the fixed capture wait).
+warm_merchant_cache() {
+  local data_dir
+  xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+  xcrun simctl launch "$UDID" "$BUNDLE_ID" -didCompleteOnboarding YES -lastSeenHintCampaignID v1 >/dev/null
+  data_dir="$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data 2>/dev/null || true)"
+  if [[ -z "$data_dir" ]]; then
+    echo "Warning: could not locate app data container; skipping cache warm-up." >&2
+    return
+  fi
+  for _ in $(seq 1 90); do
+    if [[ -s "$data_dir/Library/Caches/btcmap_elements_v4.json" ]]; then
+      echo "Merchant cache ready."
+      sleep 2
+      return
+    fi
+    sleep 1
+  done
+  echo "Warning: merchant cache not written after 90s; map shots may show the loading state." >&2
+}
+
+warm_merchant_cache
 capture "03-map-sheet-light" light "$WAIT_MAP_SECONDS" -didCompleteOnboarding YES -lastSeenHintCampaignID v1
 capture "04-map-sheet-dark" dark "$WAIT_MAP_SECONDS" -didCompleteOnboarding YES -lastSeenHintCampaignID v1
 

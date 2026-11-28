@@ -179,4 +179,54 @@ struct ViewportClusterEngineTests {
         #expect(target.size.width < currentVisible.size.width)
         #expect(target.contains(point))
     }
+
+    @Test func clusterKeysStayStableWhenPanningAtTheSameZoom() {
+        var entries: [ViewportSpatialEntry] = []
+        for (prefix, baseLat, baseLon) in [("sf", 37.77, -122.42), ("la", 34.05, -118.24)] {
+            for i in 0..<200 {
+                let lat = baseLat + Double(i % 20) * 0.0005
+                let lon = baseLon + Double(i / 20) * 0.0005
+                let coord = CLLocationCoordinate2D(latitude: lat, longitude: lon)
+                entries.append(ViewportSpatialEntry(element: makeElement(id: "\(prefix)-\(i)", lat: lat, lon: lon), coordinate: coord))
+            }
+        }
+
+        let viewport = CGSize(width: 400, height: 700)
+        let original = mapRect(centerLat: 36.0, centerLon: -120.0, latDelta: 8.0, lonDelta: 10.0)
+        let panned = original.offsetBy(dx: original.size.width * 0.07, dy: original.size.height * 0.04)
+
+        let first = ViewportClusterEngine.cluster(entries: entries, visibleMapRect: original, viewportSize: viewport, maxUnclusteredAnnotations: 300)
+        let second = ViewportClusterEngine.cluster(entries: entries, visibleMapRect: panned, viewportSize: viewport, maxUnclusteredAnnotations: 300)
+
+        #expect(first.isClustered && second.isClustered)
+        let firstClusters = Set(first.clusters.map { "\($0.key)#\($0.count)" })
+        let secondClusters = Set(second.clusters.map { "\($0.key)#\($0.count)" })
+        #expect(!firstClusters.isEmpty)
+        #expect(firstClusters == secondClusters)
+    }
+
+    @Test func clusterCentroidSpanningAntimeridianStaysNearDateLine() {
+        var entries: [ViewportSpatialEntry] = []
+        for i in 0..<20 {
+            let lon = i.isMultiple(of: 2) ? 179.99 : -179.99
+            let lat = -17.0 + Double(i) * 0.0001
+            let coord = CLLocationCoordinate2D(latitude: lat, longitude: lon)
+            entries.append(ViewportSpatialEntry(element: makeElement(id: "fj-\(i)", lat: lat, lon: lon), coordinate: coord))
+        }
+        let west = MKMapPoint(CLLocationCoordinate2D(latitude: -16.0, longitude: 179.0))
+        let east = MKMapPoint(CLLocationCoordinate2D(latitude: -18.0, longitude: -179.0))
+        let rect = MKMapRect(
+            x: west.x,
+            y: west.y,
+            width: (east.x + MKMapSize.world.width) - west.x,
+            height: east.y - west.y
+        )
+
+        let output = ViewportClusterEngine.cluster(entries: entries, visibleMapRect: rect, viewportSize: CGSize(width: 400, height: 700), maxUnclusteredAnnotations: 5)
+
+        #expect(output.isClustered)
+        for cluster in output.clusters {
+            #expect(abs(cluster.longitude) > 179.0)
+        }
+    }
 }

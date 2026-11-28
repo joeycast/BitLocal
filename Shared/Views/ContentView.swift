@@ -131,9 +131,9 @@ struct ContentView: View {
             if viewModel.mapDisplayMode != .merchants {
                 viewModel.setMapDisplayMode(.merchants)
             }
-            if let filter {
-                viewModel.activeQuickFilters = [filter]
-            }
+            // The intent describes the whole list the user asked for, so an intent without a
+            // filter clears any chips left over from earlier browsing.
+            viewModel.activeQuickFilters = filter.map { [$0] } ?? []
             if let query {
                 viewModel.unifiedSearchText = query
             }

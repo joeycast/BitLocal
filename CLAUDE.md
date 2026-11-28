@@ -26,21 +26,23 @@ xcodebuild test -scheme bitlocal \
 
 Or use Xcode: `Cmd+B` to build, `Cmd+R` to run, `Cmd+U` for tests.
 
-**Test target:** `bitlocalTests` (XCTest). Covers V4 mapping/sync helpers, search normalizer, merge, LRU cache, feature hints, merchant alerts models, etc.
+**Test target:** `bitlocalTests` (Swift Testing). CI builds and tests on both Xcode 26.3 (`build`) and Xcode 27.2 (`build-xcode-27`, which compiles the `#if compiler(>=6.4)` iPhone Duo code). Covers V4 mapping/sync helpers, search normalizer, merge, LRU cache, feature hints, merchant alerts models, etc.
 
 ## Architecture
 
 **MVVM Pattern:**
 - Feature folders under `Businesses/`, `Map/`, `Settings/`, `Onboarding/`, `Shared/`
 - `ContentViewModel` is the central composition root (location, map session, search, communities, deep links, lifecycle)
-- Networking/sync lives in `BTCMapRepository` + versioned clients (v2/v3/v4)
+- Networking/sync lives in `BTCMapRepository` + versioned clients (v4 merchants; v2/v3 community areas)
 
 **Key Files:**
 - `bitlocalApp.swift` — `@main` entry with scene-phase handling
 - `Shared/ViewModels/ContentViewModel.swift` — primary app state
 - `Shared/Helpers/BTCMapV4Support.swift` — v4 client, repository, snapshot/incremental sync
 - `Shared/Helpers/BTCMapV4Contracts.swift` — v4 DTOs + sync state
-- `Shared/Helpers/BtcMapCall.swift` — legacy v2 `APIManager`, `NilOnFail`, `LogManager`
+- `Shared/Helpers/BTCMapRepository.swift` — v4 snapshot/incremental sync, in-memory catalog memo shared by all windows, actor-coalesced refreshes
+- `Map/Models/ViewportClusterEngine.swift` — viewport pin selection + world-anchored grid clustering (no distance cap)
+- `Shared/Helpers/SavedPlacesStore.swift` — saved places with two-way CloudKit sync and offline retry queue
 - `Businesses/Models/Element.swift` — merchant model (identity by place `id`)
 - `Shared/Helpers/MerchantAlerts.swift` — CloudKit merchant alert digests
 - `Map/Views/MapView.swift` — `MKMapView` bridge + annotation coordinator
@@ -68,11 +70,10 @@ bitlocal/
 
 ## Data Flow (v4 preferred)
 
-Default repository mode is **auto**: prefer v4, fall back to v2 when needed.
+Merchants come from BTC Map **v4 only** (the legacy v2 merchant fallback was removed in #80).
 
 1. On launch: load cached merchants from disk if present  
    - v4: `Caches/btcmap_elements_v4.json` + `btcmap_v4_sync_state.json`  
-   - v2 legacy: `Caches/elements.json`
 2. Show cached merchants immediately when available
 3. If no v4 cache: bootstrap from CDN snapshot  
    `https://cdn.static.btcmap.org/api/v4/places.json`  
@@ -80,7 +81,7 @@ Default repository mode is **auto**: prefer v4, fall back to v2 when needed.
 4. Incremental sync:  
    `GET https://api.btcmap.org/v4/places?updated_since=<anchor>&include_deleted=true&fields=...`
 5. Merge by place id, drop deleted, persist cache + sync anchor
-6. Map region changes debounce (~500ms) and refresh annotations in viewport (25-mile cap)
+6. Map region changes debounce (~500ms) and refresh annotations across the whole viewport; above 300 visible merchants they switch to world-anchored grid clusters, and the list gets the 400 nearest (boosted first)
 
 **Other API surfaces:**
 - Search: `v4/places/search/`
@@ -90,15 +91,12 @@ Default repository mode is **auto**: prefer v4, fall back to v2 when needed.
 
 **Caching / invalidation:**
 - Geocoding LRU + `geocoding_cache.json`
-- App marketing version change clears v2 cache (`APIManager`) and v4 cache files (`BTCMapRepository`)
+- App marketing version change clears v4 cache files and any leftover legacy `elements.json` (`BTCMapRepository`)
 - Sync schema version on `V4SyncState` drives one-time name backfill when needed
 
 **User-Agent:** `BitLocal-iOS/<version> (<build>; iOS)` via `BTCMapRequestMetadata.appUserAgent`
 
 ## Code Patterns
-
-**Property wrappers:**
-- `@NilOnFail` — fault-tolerant JSON decoding (returns nil instead of throwing)
 
 **Debug logging:**
 - `Debug.log()`, `Debug.logAPI`, `Debug.logCache`, `Debug.logMap`, `Debug.logTiming`
@@ -119,9 +117,9 @@ Default repository mode is **auto**: prefer v4, fall back to v2 when needed.
   - Standard iPhone, Split View / Slide Over, and all iPhone Duo poses: unified collapsible sheet shell (full-width bottom sheet on compact/portrait, leading-side collapsible sheet in iPhone Duo unfolded landscape, with native vertical side-rail toolbar controls when active)
   - Wide regular canvas without vertical toolbar (iPad regular width): `NavigationSplitView` sidebar + map
 - Value-based navigation: all `NavigationStack` pushes route through `BitLocalNavigationRoute` (`.place`, `.placeComments`, `.allEvents`); community detail uses `.navigationDestination(item: $viewModel.presentedCommunityArea)`.
-- Saved places & offline mode: `SavedPlacesStore` persists bookmarks locally with offline CloudKit retry queues (`pendingAdditions`/`pendingRemovals`); `NetworkReachabilityMonitor` drives debounced Offline Travel Mode UI; `BitLocalAppIntents` exposes Siri/Shortcuts actions via `BitLocalAppIntentRouter`.
+- Saved places & offline mode: `SavedPlacesStore` persists bookmarks locally, syncs both ways with the CloudKit private DB, and retries its queues (`pendingAdditions`/`pendingRemovals`) on launch, on foreground, and when the network returns; `NetworkReachabilityMonitor` drives debounced Offline Travel Mode UI; `BitLocalAppIntents` exposes Siri/Shortcuts actions via `BitLocalAppIntentRouter`.
 - Map uses Bitcoin-orange markers (`MarkerColor`); boosted merchants use system orange tint
-- ~25-mile radius visible pin range from map center
+- No pin distance cap: everything in the viewport is shown, clustered when dense
 - Location permission: “When In Use” only (privacy-first)
 
 ## External References

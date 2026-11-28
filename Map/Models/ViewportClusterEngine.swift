@@ -130,8 +130,10 @@ enum ViewportClusterEngine {
 
         let rectWidth = max(visibleMapRect.size.width, 1)
         let rectHeight = max(visibleMapRect.size.height, 1)
-        let cellWidth = rectWidth / Double(columns)
-        let cellHeight = rectHeight / Double(rows)
+        let cellSize = worldAnchoredCellSize(
+            rawCellSize: min(rectWidth / Double(columns), rectHeight / Double(rows))
+        )
+        let cellSizeKey = Int(log2(cellSize).rounded())
         let worldWidth = MKMapSize.world.width
 
         struct CellKey: Hashable {
@@ -142,8 +144,8 @@ enum ViewportClusterEngine {
         struct Bucket {
             var count: Int = 0
             var firstEntry: ViewportSpatialEntry
-            var sumLat: Double = 0
-            var sumLon: Double = 0
+            var sumX: Double = 0
+            var sumY: Double = 0
             var minX: Double = .greatestFiniteMagnitude
             var maxX: Double = -.greatestFiniteMagnitude
             var minY: Double = .greatestFiniteMagnitude
@@ -151,8 +153,8 @@ enum ViewportClusterEngine {
 
             mutating func append(_ entry: ViewportSpatialEntry, adjustedX: Double) {
                 count += 1
-                sumLat += entry.latitude
-                sumLon += entry.longitude
+                sumX += adjustedX
+                sumY += entry.mapPointY
                 minX = min(minX, adjustedX)
                 maxX = max(maxX, adjustedX)
                 minY = min(minY, entry.mapPointY)
@@ -176,9 +178,13 @@ enum ViewportClusterEngine {
                 adjustedX += worldWidth
             }
 
-            let col = Int(floor((adjustedX - visibleMapRect.minX) / cellWidth))
-            let row = Int(floor((entry.mapPointY - visibleMapRect.minY) / cellHeight))
-            let key = CellKey(col: col, row: row)
+            // Cells are anchored to the world (absolute map points), not to the viewport, so
+            // panning at a fixed zoom keeps every merchant in the same cell and the same key.
+            let wrappedX = adjustedX >= worldWidth ? adjustedX - worldWidth : adjustedX
+            let key = CellKey(
+                col: Int(floor(wrappedX / cellSize)),
+                row: Int(floor(entry.mapPointY / cellSize))
+            )
 
             if var bucket = buckets[key] {
                 bucket.append(entry, adjustedX: adjustedX)
@@ -197,19 +203,21 @@ enum ViewportClusterEngine {
             if bucket.count == 1 {
                 singles.append(bucket.firstEntry.element)
             } else {
-                let avgLat = bucket.sumLat / Double(bucket.count)
-                let avgLon = bucket.sumLon / Double(bucket.count)
+                // Average in map-point space (already unwrapped across the antimeridian) so a
+                // cluster spanning ±180° doesn't land near 0° longitude.
+                var avgX = bucket.sumX / Double(bucket.count)
+                if avgX >= worldWidth { avgX -= worldWidth }
+                let centroid = MKMapPoint(x: avgX, y: bucket.sumY / Double(bucket.count)).coordinate
                 let width = max(bucket.maxX - bucket.minX, 0)
                 let height = max(bucket.maxY - bucket.minY, 0)
-                // Quantize world-anchored cell index so identical clusters keep a stable identity.
-                let worldCol = Int(floor(bucket.minX / max(cellWidth, 1)))
-                let worldRow = Int(floor(bucket.minY / max(cellHeight, 1)))
-                let clusterKey = "\(worldCol):\(worldRow):\(cellKey.col):\(cellKey.row):\(bucket.count)"
+                // Stable identity: zoom level + world cell. Count is deliberately not part of
+                // the key; callers compare `count` to decide whether to refresh the pin.
+                let clusterKey = "\(cellSizeKey):\(cellKey.col):\(cellKey.row)"
                 clusters.append(
                     ViewportClusterDescriptor(
                         key: clusterKey,
-                        latitude: avgLat,
-                        longitude: avgLon,
+                        latitude: centroid.latitude,
+                        longitude: centroid.longitude,
                         count: bucket.count,
                         boundingMinX: bucket.minX,
                         boundingMinY: bucket.minY,
@@ -225,6 +233,13 @@ enum ViewportClusterEngine {
             clusters: clusters,
             isClustered: true
         )
+    }
+
+    /// Snaps a viewport-derived cell size to a power of two (in map points) so the grid is
+    /// identical across pans and tiny zoom jitters at the same zoom level.
+    static func worldAnchoredCellSize(rawCellSize: Double) -> Double {
+        let safe = max(rawCellSize, 1)
+        return pow(2, log2(safe).rounded())
     }
 
     /// Selects a bounded, representative slice of visible elements for the bottom sheet

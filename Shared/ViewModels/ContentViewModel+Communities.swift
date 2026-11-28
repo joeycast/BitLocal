@@ -605,6 +605,7 @@ extension ContentViewModel {
             animated: true,
             allowCameraMovement: allowCameraMovement
         )
+        clearMerchantDetailSequence()
         selectedElement = element
         path = [.place(element)]
     }
