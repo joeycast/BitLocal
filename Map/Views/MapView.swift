@@ -658,10 +658,16 @@ struct MapView: UIViewRepresentable {
                 desiredClustersByKey[descriptor.key] = descriptor
             }
             let existingClusters = mapView.annotations.compactMap { $0 as? MerchantClusterAnnotation }
-            let existingClusterKeys = Set(existingClusters.map(\.clusterKey))
-            let clustersToRemove = existingClusters.filter { desiredClustersByKey[$0.clusterKey] == nil }
+            // Keys are world-anchored, so a pan keeps most clusters in place. Only replace a
+            // cluster whose key vanished or whose member count changed (edge cells as you pan).
+            let clustersToRemove = existingClusters.filter { existing in
+                guard let desired = desiredClustersByKey[existing.clusterKey] else { return true }
+                return desired.count != existing.count
+            }
+            let removedClusterKeys = Set(clustersToRemove.map(\.clusterKey))
+            let keptClusterKeys = Set(existingClusters.map(\.clusterKey)).subtracting(removedClusterKeys)
             let clustersToAdd = clusterOutput.clusters.compactMap {
-                existingClusterKeys.contains($0.key) ? nil : MerchantClusterAnnotation(descriptor: $0)
+                keptClusterKeys.contains($0.key) ? nil : MerchantClusterAnnotation(descriptor: $0)
             }
 
             let annotationsToRemove: [MKAnnotation] = (pinsToRemove as [MKAnnotation]) + (clustersToRemove as [MKAnnotation])
