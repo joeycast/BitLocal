@@ -57,6 +57,13 @@ private struct BitLocalWindowScene: View {
             .task {
                 _ = await merchantAlertsManager.refreshStatus()
             }
+            .onChange(of: NetworkReachabilityMonitor.shared.isOffline) { _, isOffline in
+                // Flush bookmarks queued while offline as soon as the network is back.
+                guard !isOffline else { return }
+                Task {
+                    await SavedPlacesStore.shared.syncFromCloudIfAvailable()
+                }
+            }
             .onChange(of: scenePhase) { oldPhase, newPhase in
                 Debug.log("scenePhase changed from \(oldPhase) to: \(newPhase)")
 
@@ -75,6 +82,10 @@ private struct BitLocalWindowScene: View {
             handleActiveState(from: oldPhase)
             Task {
                 _ = await merchantAlertsManager.refreshStatus()
+            }
+            Task {
+                // Pick up saves/removals from other devices and retry anything queued.
+                await SavedPlacesStore.shared.syncFromCloudIfAvailable(force: false)
             }
 
         case .inactive:
