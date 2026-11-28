@@ -400,11 +400,18 @@ struct BusinessDetailView: View {
             }
         }
         .simultaneousGesture(adjacentMerchantSwipeGesture)
-        .accessibilityAction(named: Text("Previous Place")) {
-            _ = stepToAdjacentMerchant(.previous)
-        }
-        .accessibilityAction(named: Text("Next Place")) {
-            _ = stepToAdjacentMerchant(.next)
+        // Only offer the VoiceOver rotor actions that can actually move.
+        .accessibilityActions {
+            if sequenceNavigator.canStepPrevious {
+                Button("Previous Place") {
+                    _ = stepToAdjacentMerchant(.previous)
+                }
+            }
+            if sequenceNavigator.canStepNext {
+                Button("Next Place") {
+                    _ = stepToAdjacentMerchant(.next)
+                }
+            }
         }
         .onAppear {
             Debug.log("BusinessDetailView appeared for element: \(element.id)")
@@ -438,6 +445,7 @@ struct BusinessDetailView: View {
                         Label("Next Place", systemImage: "chevron.right")
                     }
                     .disabled(!sequenceNavigator.canStepNext)
+                    .accessibilityValue(sequenceNavigator.positionLabel ?? "")
                 }
             }
             if isFullScreenDetent && element.mapCoordinate != nil {
