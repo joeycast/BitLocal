@@ -181,7 +181,7 @@ final class BTCMapV4SyncTests {
 
     @Test func concurrentRefreshesCoalesceIntoSingleUpstreamFetch() async {
         let client = MockBTCMapV4Client()
-        client.snapshotDelayMilliseconds = 80
+        client.holdsSnapshot = true
         client.snapshotResult = .success((
             records: [
                 V4PlaceSnapshotRecord(
@@ -212,6 +212,14 @@ final class BTCMapV4SyncTests {
                     return elements?.map(\.id) ?? []
                 }
             }
+            // Release the held snapshot only once all five callers have joined the in-flight
+            // refresh, so the test doesn't depend on scheduler timing.
+            var waits = 0
+            while await repository.pendingRefreshCallbackCount() < 5, waits < 1_000 {
+                waits += 1
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            client.releaseSnapshot()
             var collected: [[String]] = []
             for await ids in group {
                 collected.append(ids)
@@ -250,11 +258,30 @@ private final class MockBTCMapV4Client: BTCMapV4ClientProtocol, @unchecked Senda
         return _snapshotCallCount
     }
 
+    /// When true, `fetchSnapshot` parks its completion until `releaseSnapshot()` is called.
+    var holdsSnapshot = false
+    private var isSnapshotReleased = false
+    private var heldSnapshotCompletions: [@Sendable () -> Void] = []
+
+    func releaseSnapshot() {
+        lock.lock()
+        isSnapshotReleased = true
+        let held = heldSnapshotCompletions
+        heldSnapshotCompletions.removeAll()
+        lock.unlock()
+        held.forEach { $0() }
+    }
+
     func fetchSnapshot(completion: @escaping @Sendable (Result<(records: [V4PlaceSnapshotRecord], lastModified: String?), Error>) -> Void) {
         lock.lock()
         _snapshotCallCount += 1
         let delay = snapshotDelayMilliseconds
         let result = snapshotResult
+        if holdsSnapshot && !isSnapshotReleased {
+            heldSnapshotCompletions.append { completion(result) }
+            lock.unlock()
+            return
+        }
         lock.unlock()
 
         if delay > 0 {

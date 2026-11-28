@@ -22,8 +22,12 @@ final class ContentViewModel: NSObject, CLLocationManagerDelegate, MKMapViewDele
     var userLocation: CLLocation?
     var isUpdatingLocation = false
     /// Reverse-geocode results. Intentionally not observed — cache writes
-    /// must not invalidate SwiftUI views.
-    let geocodingCache = LRUCache<String, ReverseGeocodingCacheEntry>(maxSize: 5_000)
+    /// must not invalidate SwiftUI views. Shared by every window's view model so
+    /// multi-window iPad / Duo scenes keep one cache and write one consistent file.
+    nonisolated static let sharedGeocodingCache = LRUCache<String, ReverseGeocodingCacheEntry>(maxSize: 5_000)
+    /// Tracks whether the on-disk geocoding cache has been merged into memory yet.
+    nonisolated static let geocodingCacheDiskState = GeocodingCacheDiskState()
+    let geocodingCache = ContentViewModel.sharedGeocodingCache
     /// Completes once the on-disk geocoding cache has been merged into memory so
     /// cold-launch rows don't re-geocode coordinates that are already cached.
     @ObservationIgnored var geocodingCacheLoadTask: Task<Void, Never>?
@@ -527,6 +531,8 @@ final class ContentViewModel: NSObject, CLLocationManagerDelegate, MKMapViewDele
                         self.centerMap(to: coordinate, force: true)
                     }
                     self.setSelectionSource(.unknown)
+                    // A shared link opens one place; don't offer previous/next from an older list.
+                    self.clearMerchantDetailSequence()
                     self.selectedElement = element
                     self.path = [.place(element)]
                     self.deepLinkUnavailableState = nil
@@ -556,7 +562,11 @@ final class ContentViewModel: NSObject, CLLocationManagerDelegate, MKMapViewDele
     private func loadGeocodingCache() {
         let fileURL = geocodingCacheFileURL
         let cache = geocodingCache
+        let diskState = Self.geocodingCacheDiskState
         geocodingCacheLoadTask = Task.detached(priority: .utility) { [weak self] in
+            // Saves are skipped until this runs, so an early save can never overwrite
+            // the file with only the handful of entries geocoded since launch.
+            defer { diskState.markLoaded() }
             guard let data = try? Data(contentsOf: fileURL) else { return }
             let entries: [String: ReverseGeocodingCacheEntry]
             var didMigrateLegacy = false
@@ -610,6 +620,10 @@ final class ContentViewModel: NSObject, CLLocationManagerDelegate, MKMapViewDele
     }
 
     private func saveGeocodingCache(synchronous: Bool = true) {
+        guard Self.geocodingCacheDiskState.isLoaded else {
+            Debug.log("Skipping geocoding cache save until the disk cache has loaded")
+            return
+        }
         let values = geocodingCache.allValues()
         guard !values.isEmpty else { return }
         let fileURL = geocodingCacheFileURL
@@ -650,4 +664,22 @@ final class ContentViewModel: NSObject, CLLocationManagerDelegate, MKMapViewDele
     }
     
     // Request location
+}
+
+/// Lock-protected flag shared by every window's `ContentViewModel`.
+final class GeocodingCacheDiskState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var loaded = false
+
+    var isLoaded: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return loaded
+    }
+
+    func markLoaded() {
+        lock.lock()
+        loaded = true
+        lock.unlock()
+    }
 }
