@@ -214,12 +214,14 @@ enum CommunityGeometryEngine {
               let minLon = bounds.minLon,
               let maxLon = bounds.maxLon else { return nil }
 
+        // Same antimeridian handling as the `box:*` tag path, so an area spanning ±180°
+        // (e.g. Fiji) centers on the date line instead of zooming out to the whole world.
         let center = CLLocationCoordinate2D(
             latitude: (minLat + maxLat) / 2,
-            longitude: (minLon + maxLon) / 2
+            longitude: normalizedMidLongitude(west: minLon, east: maxLon)
         )
         let latDelta = max((maxLat - minLat) * 1.2, 0.05)
-        let lonDelta = max((maxLon - minLon) * 1.2, 0.05)
+        let lonDelta = max(longitudeDeltaAcrossAntimeridian(west: minLon, east: maxLon) * 1.2, 0.05)
         return MKCoordinateRegion(
             center: center,
             span: MKCoordinateSpan(latitudeDelta: latDelta, longitudeDelta: lonDelta)

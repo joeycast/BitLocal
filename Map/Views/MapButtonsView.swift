@@ -58,13 +58,17 @@ final class MapLocationRecenterController {
         locationCancellable = viewModel.userLocationSubject
             .compactMap { $0 }
             .first()
-            .receive(on: RunLoop.main)
+            // Hop with a MainActor Task rather than `receive(on: RunLoop.main)`: RunLoop.main only
+            // delivers in the default run-loop mode, so a fix arriving mid map-drag would wait for
+            // the gesture to end before recentering.
             .sink { [weak self, weak viewModel] _ in
-                guard let self, let viewModel else { return }
-                self.cancel()
-                viewModel.centerMapToUserLocation()
-                viewModel.locationManager.stopUpdatingLocation()
-                viewModel.isUpdatingLocation = false
+                guard let controller = self, let viewModel else { return }
+                Task { @MainActor in
+                    controller.cancel()
+                    viewModel.centerMapToUserLocation()
+                    viewModel.locationManager.stopUpdatingLocation()
+                    viewModel.isUpdatingLocation = false
+                }
             }
 
         timeoutTask = Task { @MainActor [weak self, weak viewModel] in

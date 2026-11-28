@@ -311,13 +311,26 @@ struct BusinessesListView: View {
         .featureHintAnchor(.merchantSearch)
     }
 
+    /// Keeps the catalog's plural variations (keyed on `%lld`) but shows the count with the
+    /// locale's grouping separator ("34,521" / "34.521"), which `%lld` alone never adds.
+    private var offlineTravelBannerText: String {
+        let count = viewModel.allElements.count
+        let localized = String(
+            localized: "Offline · Browsing \(count) cached places",
+            comment: "Banner shown when offline while browsing cached merchant places"
+        )
+        let raw = String(count)
+        guard let range = localized.range(of: raw) else { return localized }
+        return localized.replacingCharacters(in: range, with: count.formatted())
+    }
+
     private var offlineTravelBanner: some View {
         HStack(spacing: 6) {
             Image(systemName: "wifi.slash")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            Text("Offline · Browsing \(viewModel.allElements.count) cached places")
+            Text(verbatim: offlineTravelBannerText)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
